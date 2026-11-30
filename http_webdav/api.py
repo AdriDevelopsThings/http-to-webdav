@@ -7,7 +7,7 @@ from flask import Blueprint, Response, abort, request, stream_with_context
 from http_webdav.cache import CachedFile, cache
 from http_webdav.config import CACHE_CONFIDENT_TTL
 from http_webdav.logger import logger
-from http_webdav.webdav import webdav
+from http_webdav.webdav import webdav, WebdavRequestError
 
 bp = Blueprint("api", __name__)
 
@@ -90,7 +90,16 @@ def get(path: str):
         headers["If-None-Match"] = cached_file.etag
 
     logger.info(f"Downloading WebDAV file {webdav_path}")
-    response = webdav.request(webdav_path, headers=headers)
+    try:
+        response = webdav.request(webdav_path, headers=headers)
+    except WebdavRequestError as e:
+        logger.error(f"Error while getting webdav file: {e}")
+        if req_etag is not None and (cached_file is None or cached_file.etag == req_etag):
+            return Response(status=304)
+        if cached_file:
+            cache.refresh_cache(webdav_path)
+            return Response(cached_file.content, status=200, headers=build_headers(path, cached_file))
+        raise
 
     if response.status_code == 404:
         logger.debug(f"WebDAV resource {webdav_path} does not exist")
@@ -107,8 +116,6 @@ def get(path: str):
         return Response(
             cached_file.content, status=200, headers=build_headers(path, cached_file)
         )
-
-    response.raise_for_status()
 
     content_length_s = response.headers.get("content-length")
     content_length: Optional[int] = None
